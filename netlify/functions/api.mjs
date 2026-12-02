@@ -145,7 +145,12 @@ export default async (req, context) => {
   } catch (err) {
     if (err instanceof HttpError) return json({ error: err.message, code: err.code, clashes: err.clashes }, err.status);
     console.error(err);
-    return json({ error: 'Something went wrong on our side. Please try again.' }, 500);
+    // Temporary: a short, cleaned description of the failure while the sign-in problem is traced.
+    const detail = `${err && err.name}: ${String(err && err.message)}`
+      .replace(/https?:\/\/\S+/g, '[url]')
+      .replace(/[A-Za-z0-9_-]{25,}/g, '[id]')
+      .slice(0, 300);
+    return json({ error: 'Something went wrong on our side. Please try again.', detail }, 500);
   }
 };
 
