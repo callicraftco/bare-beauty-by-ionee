@@ -145,7 +145,8 @@ export default async (req, context) => {
   } catch (err) {
     if (err instanceof HttpError) return json({ error: err.message, code: err.code, clashes: err.clashes }, err.status);
     console.error(err);
-    // Temporary: a short, cleaned description of the failure while the sign-in problem is traced.
+    // A short description of what failed, with links and long ids removed, so a screenshot of the
+    // response is enough to trace it. The full error is in the Netlify function log.
     const detail = `${err && err.name}: ${String(err && err.message)}`
       .replace(/https?:\/\/\S+/g, '[url]')
       .replace(/[A-Za-z0-9_-]{25,}/g, '[id]')

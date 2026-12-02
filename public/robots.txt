@@ -3,4 +3,4 @@ Disallow: /admin/
 Disallow: /appointment/
 Disallow: /api/
 
-Sitemap: https://www.ibarebeauty.com/sitemap.xml
+Sitemap: https://ibarebeauty.com/sitemap.xml

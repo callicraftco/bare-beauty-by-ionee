@@ -37,9 +37,9 @@ Environment variable changes only apply after a new deploy (Deploys, then Trigge
 
 ## 2. Connect the domain: ibarebeauty.com
 
-The domain is at Cloudflare, so its DNS stays at Cloudflare and you add two records there. The main address is `www.ibarebeauty.com`, and `ibarebeauty.com` forwards to it. Netlify recommends a www address as the main one when DNS is outside Netlify, because only that one gets their direct CDN routing. People can still type or print `ibarebeauty.com`.
+The domain is at Cloudflare, so its DNS stays at Cloudflare. The main address is `ibarebeauty.com`, and `www.ibarebeauty.com` forwards to it.
 
-1. In Netlify: Domain management, then Add a domain, then enter `www.ibarebeauty.com`. Netlify adds `ibarebeauty.com` alongside it. If it offers to set up Netlify DNS, skip that.
+1. In Netlify: Domain management, then Add a domain, then enter `ibarebeauty.com`. Netlify adds `www.ibarebeauty.com` alongside it. If it offers to set up Netlify DNS, skip that.
 2. In Cloudflare: open the domain, then DNS, then Records. Delete any A, AAAA or CNAME records already named `@` or `www`. Add these two, both set to DNS only (grey cloud):
 
 | Type | Name | Target |
@@ -47,15 +47,15 @@ The domain is at Cloudflare, so its DNS stays at Cloudflare and you add two reco
 | CNAME | `www` | `barebeautybyionee.netlify.app` |
 | CNAME | `@` | `apex-loadbalancer.netlify.com` |
 
-   Cloudflare flattens a CNAME at the root automatically. Netlify's fallback for the root is an A record to `75.2.60.5`.
-3. Back in Netlify, wait for DNS verification and the free HTTPS certificate. Usually minutes, sometimes a few hours. Check that `www.ibarebeauty.com` is the primary domain.
-4. Test: `https://ibarebeauty.com/` should land on `https://www.ibarebeauty.com/`, with the padlock.
+   Cloudflare flattens a CNAME at the root automatically. Netlify's fallback for the root is an A record to `75.2.60.5`. Cloudflare sets new records to Proxied (orange cloud): switch both to DNS only.
+3. Back in Netlify, under HTTPS, click Verify DNS configuration and wait for the free certificate. Usually minutes, sometimes a few hours.
+4. Test: `https://www.ibarebeauty.com/` should land on `https://ibarebeauty.com/`, with the padlock.
 
-The site's canonical links, share preview, sitemap and robots file already point at `https://www.ibarebeauty.com/`. If the domain ever changes, run `node scripts/set-domain.mjs www.newdomain.com`, then commit and push.
+The site's canonical links, share preview, sitemap and robots file point at `https://ibarebeauty.com/`. If the domain ever changes, run `node scripts/set-domain.mjs newdomain.com`, then commit and push.
 
-The panel moves with it: `https://www.ibarebeauty.com/admin/`. Ionee signs in once on the new address. The netlify.app address keeps working, and Netlify tells search engines the custom domain is the real one.
+The panel is at `https://ibarebeauty.com/admin/`. The netlify.app address keeps working, and Netlify tells search engines the custom domain is the real one.
 
-Why DNS only: Netlify issues and renews the HTTPS certificate and already serves the site from its CDN. A second CDN in front adds caching surprises and nothing Ionee needs.
+Why DNS only: Netlify issues and renews the HTTPS certificate and already serves the site from its CDN. With Cloudflare's proxy on, every visitor reaches Netlify from a Cloudflare address, so the booking and sign-in limits (8 bookings an hour, 10 sign-in tries per 15 minutes, per address) end up shared between strangers. The proxy also injects Cloudflare's analytics script, which the site's security policy blocks, so it only adds console errors.
 
 ## 3. Booking emails (optional, about 10 minutes)
 
