@@ -152,14 +152,16 @@ export const STATUS_LABEL = {
   cancelled: 'Cancelled',
   declined: 'Declined',
   'no-show': 'No-show',
+  unpaid: 'Waiting for deposit',
 };
 
 export function statusChip(status) {
   return `<span class="chip chip-${esc(status)}">${esc(STATUS_LABEL[status] || status)}</span>`;
 }
 
+// Bookings still waiting for their deposit aren't real yet, so the panel leaves them out.
 export function appts() {
-  return S.data ? S.data.appointments : [];
+  return S.data ? S.data.appointments.filter((a) => a.status !== 'unpaid') : [];
 }
 
 export function sortAppts(list, dir = 1) {

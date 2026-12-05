@@ -13,7 +13,10 @@ const STATUS = {
   cancelled: 'Cancelled',
   declined: 'Not available',
   'no-show': 'Missed',
+  unpaid: 'Waiting for your deposit',
 };
+
+let checks = 0;
 
 let current = null;
 
@@ -37,9 +40,17 @@ function render(data) {
     <div><dt>Services</dt><dd>${a.services.map((s) => esc(s.name)).join(', ')}</dd></div>
     <div><dt>Time needed</dt><dd>About ${esc(formatDuration(a.duration))}</dd></div>
     <div><dt>Total</dt><dd>${money(a.total)}</dd></div>
+    ${a.deposit && a.deposit.status === 'paid' ? `<div><dt>Deposit paid</dt><dd>${money(a.deposit.amount)}</dd></div><div><dt>Left to pay at your visit</dt><dd>${money(Math.max(0, a.total - a.deposit.amount))}</dd></div>` : ''}
+    ${a.deposit && a.deposit.status !== 'paid' ? `<div><dt>Deposit due</dt><dd>${money(a.deposit.amount)}</dd></div>` : ''}
     ${a.address ? `<div><dt>Where</dt><dd>${esc(a.address)}</dd></div>` : ''}`;
 
   const notes = [];
+  if (a.status === 'unpaid' && a.deposit && a.deposit.held) {
+    const until = new Date(a.deposit.holdUntil).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+    notes.push(params.get('paid') === '1' && checks < 4 ? 'Checking your payment...' : `This time is held for you until ${until}. Pay the deposit to finish booking.`);
+  }
+  if (a.status === 'unpaid' && !(a.deposit && a.deposit.held)) notes.push('The time held for your deposit ran out, so this booking was not made. Please pick a new time.');
+  if (a.deposit && a.deposit.status === 'paid' && params.get('paid') === '1') notes.push('Thank you, your deposit is paid.');
   if (a.status === 'pending') notes.push("I'll confirm by text or email soon. The studio address comes with your confirmation.");
   if (a.status === 'confirmed' && !a.past && !a.canCancel && studio.phone) {
     notes.push(`It's less than ${a.cancelNoticeHours} hours before your appointment, so please text me if your plans change.`);
@@ -59,10 +70,16 @@ function render(data) {
     actions.push(`<a class="btn btn-ghost-light" href="${esc(gcal)}" target="_blank" rel="noopener">Add to Google Calendar</a>`);
     actions.push(`<a class="btn btn-ghost-light" href="${icsUrl}" download="bare-beauty-appointment.ics">Add to Apple or Outlook calendar</a>`);
   }
+  if (a.status === 'unpaid' && a.deposit && a.deposit.held) actions.push(`<button type="button" class="btn btn-espresso" data-pay>Pay ${money(a.deposit.amount)} deposit</button>`);
   if (a.canCancel) actions.push('<button type="button" class="btn btn-espresso" data-cancel>Cancel appointment</button>');
   if (studio.phone) actions.push(`<a class="btn-text" href="${esc(smsHref(studio.phone))}">Text ${esc(studio.phone)}</a>`);
-  if (!active || a.past) actions.push('<a class="btn btn-espresso" href="/book/">Book a new time</a>');
+  if ((!active && !(a.status === 'unpaid' && a.deposit && a.deposit.held)) || a.past) actions.push('<a class="btn btn-espresso" href="/book/">Book a new time</a>');
   $('[data-actions]').innerHTML = actions.join('');
+  // Back from Stripe a moment before the payment is recorded: look again shortly.
+  if (a.status === 'unpaid' && a.deposit && a.deposit.held && params.get('paid') === '1' && checks < 4) {
+    checks += 1;
+    setTimeout(load, 2500);
+  }
 }
 
 async function load() {
@@ -83,6 +100,22 @@ async function load() {
 }
 
 document.addEventListener('click', async (e) => {
+  const pay = e.target.closest('[data-pay]');
+  if (pay) {
+    pay.disabled = true;
+    pay.textContent = 'Opening payment...';
+    try {
+      const res = await fetch('/api/appointment/pay', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(ids) });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'The payment page could not be opened.');
+      if (data.checkoutUrl) location.href = data.checkoutUrl;
+      else render({ ...current, appointment: data.appointment });
+    } catch (err) {
+      notice(err.message);
+      load();
+    }
+    return;
+  }
   if (e.target.closest('[data-cancel]')) {
     $('[data-confirm]').hidden = false;
     $('[data-cancel-yes]').focus();

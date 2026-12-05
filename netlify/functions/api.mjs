@@ -51,7 +51,8 @@ import {
   store,
   writeDoc,
 } from '../lib/store.mjs';
-import { bookingWindow, conflictsFor, heldWindow, slotsForDate, slotsForRange, visitGap } from '../lib/availability.mjs';
+import { bookingWindow, conflictsFor, heldWindow, holdsTime, slotsForDate, slotsForRange, visitGap } from '../lib/availability.mjs';
+import { createDepositCheckout, dashboardUrl, expireCheckout, getCheckout, readWebhook, stripeEnabled, stripeMode, webhookEnabled } from '../lib/stripe.mjs';
 import {
   checkManageToken,
   checkPassword,
@@ -92,6 +93,8 @@ const routes = [
   ['POST', '/book', postBook],
   ['GET', '/appointment', getPublicAppointment],
   ['POST', '/appointment/cancel', cancelPublicAppointment],
+  ['POST', '/appointment/pay', payPublicAppointment],
+  ['POST', '/stripe/webhook', stripeWebhook],
   ['GET', `/media/${ID}`, getMediaFile],
   ['GET', '/calendar.ics', getCalendar],
   ['POST', '/admin/login', adminLogin],
@@ -216,11 +219,16 @@ function publicSite(settings, services, media, feed, igAccount) {
       maxDaysAhead: settings.booking.maxDaysAhead,
       cancelNoticeHours: settings.booking.cancelNoticeHours,
       paymentNote: settings.booking.paymentNote,
+      deposit: depositRule(settings),
     },
     faq: settings.faq,
     services: {
       categories: services.categories
-        .map((c) => ({ ...c, services: c.services.filter((s) => s.visible !== false) }))
+        .map((c) => ({
+          ...c,
+          // Prep and cleanup are Ionee's own planning, not for the site.
+          services: c.services.filter((s) => s.visible !== false).map(({ prep, cleanup, ...s }) => s),
+        }))
         .filter((c) => c.services.length),
     },
     media: {
@@ -255,6 +263,7 @@ function pickServices(ids, services, { onlineOnly }) {
     // Only a service's own prep or cleanup time is copied; the rest follow the defaults in Settings.
     if (s.prep !== null && s.prep !== undefined) item.prep = Number(s.prep) || 0;
     if (s.cleanup !== null && s.cleanup !== undefined) item.cleanup = Number(s.cleanup) || 0;
+    if (Number(s.deposit) > 0) item.deposit = Number(s.deposit);
     chosen.push(item);
   }
   return chosen;
@@ -377,11 +386,139 @@ function earlierRival(items, appt, settings) {
   return items.find(
     (x) =>
       x.id !== appt.id &&
-      ACTIVE_STATUSES.includes(x.status) &&
+      holdsTime(x) &&
       x.source === 'online' &&
       overlaps(x, appt, settings) &&
       (x.createdAt < appt.createdAt || (x.createdAt === appt.createdAt && x.id < appt.id)),
   );
+}
+
+// ------------------------------------------------------------------ deposits
+
+// The deposit rule clients see. Off whenever Stripe isn't set up.
+function depositRule(settings) {
+  const d = settings.booking.deposit || {};
+  if (!stripeEnabled() || !['fixed', 'service'].includes(d.mode)) return { mode: 'off', amount: 0 };
+  return { mode: d.mode, amount: d.mode === 'fixed' ? Number(d.amount) || 0 : 0 };
+}
+
+// What a visit needs paid up front: never more than its total, and nothing under Stripe's 50 cent minimum.
+function depositFor(chosen, settings, total) {
+  const rule = depositRule(settings);
+  let amount = 0;
+  if (rule.mode === 'fixed') amount = rule.amount;
+  if (rule.mode === 'service') amount = chosen.reduce((sum, s) => sum + (Number(s.deposit) || 0), 0);
+  if (total > 0) amount = Math.min(amount, total);
+  amount = Math.round(amount * 100) / 100;
+  return amount >= 0.5 ? amount : 0;
+}
+
+const HOLD_MS = 31 * 60 * 1000; // Stripe keeps a payment page open at least 30 minutes
+const HOLD_GRACE_MS = 2 * 60 * 1000;
+
+// Paid: the booking becomes a request or is confirmed, like any other. Returns the updated
+// appointment, and whether this call is the one that changed it (so emails go out once).
+async function markDepositPaid(id, ym, session, settings) {
+  let changed = false;
+  let updated = null;
+  await mutateMonth(
+    ym,
+    (items) => {
+      const a = items.find((x) => x.id === id);
+      if (!a) return;
+      updated = a;
+      if (a.status !== 'unpaid') return;
+      const now = new Date().toISOString();
+      a.status = settings.booking.mode === 'instant' ? 'confirmed' : 'pending';
+      a.deposit = {
+        ...a.deposit,
+        status: 'paid',
+        paidAt: now,
+        paymentIntent: typeof session.payment_intent === 'string' ? session.payment_intent : (session.payment_intent && session.payment_intent.id) || '',
+        livemode: Boolean(session.livemode),
+        url: '',
+      };
+      a.updatedAt = now;
+      a.log = [...(a.log || []), { at: now, text: `Deposit paid (${moneyText(a.deposit.amount)})` }, { at: now, text: a.status === 'pending' ? 'Requested online' : 'Booked online' }];
+      changed = true;
+    },
+    (items) => items.some((x) => x.id === id && x.status !== 'unpaid'),
+  );
+  return { appt: updated, changed };
+}
+
+// Not paid in time: the held time is let go.
+async function dropUnpaid(id, ym) {
+  await mutateMonth(
+    ym,
+    (items) => {
+      const idx = items.findIndex((x) => x.id === id && x.status === 'unpaid');
+      if (idx >= 0) items.splice(idx, 1);
+    },
+    (items) => !items.some((x) => x.id === id && x.status === 'unpaid'),
+  );
+}
+
+const moneyText = (n) => `$${(Number(n) || 0).toFixed(Number(n) % 1 ? 2 : 0)}`;
+
+function sendBookedEmails(ctx, appt, settings, auth) {
+  const l = links(ctx.origin);
+  const manageUrl = l.manage(appt, auth);
+  later(ctx, async () => {
+    const owner = ownerEmail(settings);
+    if (owner) {
+      const m = ownerNewBookingEmail(appt, settings, l.admin);
+      await sendMail({ to: owner, ...m, replyTo: appt.email || undefined });
+    }
+    if (appt.email) {
+      const m = clientBookedEmail(appt, settings, manageUrl);
+      await sendMail({ to: appt.email, ...m, replyTo: owner || undefined });
+    }
+  });
+}
+
+// If Stripe says the page was paid, record it now rather than waiting for the webhook.
+async function settleWithStripe(ctx, appt, ym, settings, auth) {
+  if (appt.status !== 'unpaid' || !appt.deposit || !appt.deposit.sessionId || !stripeEnabled()) return appt;
+  try {
+    const session = await getCheckout(appt.deposit.sessionId);
+    if (session.payment_status === 'paid') {
+      const { appt: updated, changed } = await markDepositPaid(appt.id, ym, session, settings);
+      if (changed) sendBookedEmails(ctx, updated, settings, auth);
+      return updated || appt;
+    }
+  } catch (err) {
+    console.error('Could not check the deposit with Stripe', err);
+  }
+  return appt;
+}
+
+async function stripeWebhook(ctx) {
+  const raw = await ctx.req.text();
+  const event = readWebhook(raw, ctx.req.headers.get('stripe-signature'));
+  if (!event) return json({ error: 'Signature check failed.' }, 400);
+  const session = event.data && event.data.object;
+  const id = session && session.metadata && session.metadata.appointment;
+  const ym = session && session.metadata && session.metadata.month;
+  if (!id || !/^ap_[a-z0-9]+$/.test(id) || !/^\d{4}-\d{2}$/.test(ym || '')) return json({ ok: true, ignored: true });
+  if (['checkout.session.completed', 'checkout.session.async_payment_succeeded'].includes(event.type) && session.payment_status === 'paid') {
+    const [settings, auth] = await Promise.all([getSettings(), getAuth()]);
+    const { appt, changed } = await markDepositPaid(id, ym, session, settings);
+    if (changed && appt) sendBookedEmails(ctx, appt, settings, auth);
+  }
+  if (event.type === 'checkout.session.expired') await dropUnpaid(id, ym);
+  return json({ ok: true });
+}
+
+// The client came back without paying: send them to the same payment page while the time is held.
+async function payPublicAppointment(ctx) {
+  const body = await readJson(ctx.req, 2000);
+  const [auth, settings] = await Promise.all([getAuth(), getSettings()]);
+  const { appt, ym } = await loadManagedBy(str(body.id, 40), str(body.t, 60), str(body.m, 7), auth);
+  const fresh = await settleWithStripe(ctx, appt, ym, settings, auth);
+  if (fresh.status !== 'unpaid') return json({ ok: true, appointment: publicAppointment(fresh, settings) });
+  if (!holdsTime(fresh) || !fresh.deposit.url) fail(410, 'The time held for your deposit ran out. Please book again.', 'expired');
+  return json({ ok: true, checkoutUrl: fresh.deposit.url });
 }
 
 function publicAppointment(appt, settings) {
@@ -404,6 +541,9 @@ function publicAppointment(appt, settings) {
     canCancel: active && Date.now() < deadline.getTime(),
     cancelNoticeHours: hours,
     past: start.getTime() < Date.now(),
+    deposit: appt.deposit
+      ? { amount: appt.deposit.amount, status: appt.deposit.status, holdUntil: appt.deposit.holdUntil, held: appt.status === 'unpaid' && holdsTime(appt) }
+      : null,
   };
 }
 
@@ -446,7 +586,8 @@ async function postBook(ctx) {
   // The client record (and any offer-text opt-in) is saved only once the time is secured.
   const known = (clientsDoc.items || []).find((c) => sameClient(c, contact));
   const clientId = known ? known.id : uid('cl');
-  const status = settings.booking.mode === 'instant' ? 'confirmed' : 'pending';
+  const deposit = depositFor(chosen, settings, total);
+  const status = deposit ? 'unpaid' : settings.booking.mode === 'instant' ? 'confirmed' : 'pending';
   const appt = {
     id: uid('ap'),
     date: body.date,
@@ -471,17 +612,44 @@ async function postBook(ctx) {
     createdAt: now,
     updatedAt: now,
     log: [
-      { at: now, text: status === 'pending' ? 'Requested online' : 'Booked online' },
+      { at: now, text: status === 'unpaid' ? `Started booking online, deposit of ${moneyText(deposit)} due` : status === 'pending' ? 'Requested online' : 'Booked online' },
       { at: now, text: `Agreed to the booking terms (version ${POLICY_VERSION})` },
       ...(offers ? [{ at: now, text: 'Asked for offer texts' }] : []),
     ],
   };
 
   const ym = monthKey(body.date);
+
+  // A deposit: Stripe's payment page is made first, so the time is only held once there is a page to pay on.
+  let checkout = null;
+  if (deposit) {
+    const holdUntil = Date.now() + HOLD_MS;
+    const manage = links(ctx.origin).manage(appt, auth);
+    try {
+      checkout = await createDepositCheckout({
+        appt,
+        amount: deposit,
+        description: `${formatDateLong(appt.date)} at ${formatTime(appt.start)}`,
+        successUrl: `${manage}&paid=1`,
+        cancelUrl: `${manage}&paid=0`,
+        expiresAt: holdUntil,
+      });
+    } catch (err) {
+      console.error(err);
+      fail(502, 'Card payments are not working right now. Please try again in a few minutes, or text the studio.');
+    }
+    appt.deposit = { amount: deposit, status: 'unpaid', sessionId: checkout.id, url: checkout.url, holdUntil: new Date(holdUntil + HOLD_GRACE_MS).toISOString() };
+  }
+
   const { data: saved } = await mutateMonth(
     ym,
     (items) => {
       if (items.some((x) => x.id === appt.id)) return;
+      // Clear out deposits that were never paid, a day after their time ran out.
+      for (let i = items.length - 1; i >= 0; i--) {
+        const x = items[i];
+        if (x.status === 'unpaid' && x.deposit && Date.parse(x.deposit.holdUntil) < Date.now() - 86400000) items.splice(i, 1);
+      }
       const open = slotsForDate(body.date, duration, { settings, appointments: items, blocks: blocksDoc.items, window, gap });
       if (!open.includes(body.start)) throw new HttpError(409, 'That time was just taken. Please pick another time.', 'slot');
       items.push(appt);
@@ -497,6 +665,7 @@ async function postBook(ctx) {
       },
       lacksId(appt.id),
     );
+    if (checkout) expireCheckout(checkout.id).catch(() => {});
     fail(409, 'That time was just taken. Please pick another time.', 'slot');
   }
 
@@ -514,20 +683,10 @@ async function postBook(ctx) {
     appt.clientId = savedClientId;
   }
 
-  const l = links(ctx.origin);
-  const manageUrl = l.manage(appt, auth);
-  later(ctx, async () => {
-    const owner = ownerEmail(settings);
-    if (owner) {
-      const m = ownerNewBookingEmail(appt, settings, l.admin);
-      await sendMail({ to: owner, ...m, replyTo: appt.email || undefined });
-    }
-    if (appt.email) {
-      const m = clientBookedEmail(appt, settings, manageUrl);
-      await sendMail({ to: appt.email, ...m, replyTo: owner || undefined });
-    }
-  });
-
+  const manageUrl = links(ctx.origin).manage(appt, auth);
+  // With a deposit, the booking emails wait until it's paid.
+  if (checkout) return json({ ok: true, appointment: publicAppointment(appt, settings), manageUrl, checkoutUrl: checkout.url });
+  sendBookedEmails(ctx, appt, settings, auth);
   return json({ ok: true, appointment: publicAppointment(appt, settings), manageUrl, emailSent: mailEnabled() && Boolean(appt.email) });
 }
 
@@ -550,9 +709,11 @@ async function loadManagedBy(id, t, m, auth) {
   return found;
 }
 
-async function getPublicAppointment({ url }) {
+async function getPublicAppointment(ctx) {
+  const { url } = ctx;
   const [auth, settings] = await Promise.all([getAuth(), getSettings()]);
-  const { appt } = await loadManaged(url, auth);
+  const found = await loadManaged(url, auth);
+  const appt = await settleWithStripe(ctx, found.appt, found.ym, settings, auth);
   const b = settings.business;
   return json({
     appointment: publicAppointment(appt, settings),
@@ -703,6 +864,7 @@ async function bootstrap({ auth, origin }) {
     now,
     olderMonths: keys.filter((k) => k < fromYm),
     feedUrl: `${origin}/api/calendar.ics?key=${auth.feedKey}`,
+    payments: { stripe: stripeEnabled(), webhook: webhookEnabled(), mode: stripeMode(), webhookUrl: `${origin}/api/stripe/webhook` },
     mail: { enabled: mailEnabled(), ownerEmail: ownerEmail(settings), from: process.env.MAIL_FROM || '' },
     hasOwnPassword: Boolean(auth.ownerHash),
     masterPassword: masterPasswordSet(),
@@ -1095,6 +1257,7 @@ function cleanServices(body) {
           // Empty means "use the default in Settings".
           prep: s.prep === '' || s.prep === null || s.prep === undefined ? null : int(s.prep, 0, 120, 0),
           cleanup: s.cleanup === '' || s.cleanup === null || s.cleanup === undefined ? null : int(s.cleanup, 0, 120, 0),
+          deposit: Math.min(1000, money(s.deposit, 0)),
           online: bool(s.online, true),
           visible: bool(s.visible, true),
         };
@@ -1166,6 +1329,10 @@ function cleanSettings(body, current) {
     maxDaysAhead: int(bk.maxDaysAhead ?? cb.maxDaysAhead, 7, 365, 60),
     cancelNoticeHours: int(bk.cancelNoticeHours ?? cb.cancelNoticeHours, 0, 168, 24),
     paymentNote: text(bk.paymentNote ?? cb.paymentNote, 400),
+    deposit: {
+      mode: ['off', 'fixed', 'service'].includes((bk.deposit || {}).mode ?? (cb.deposit || {}).mode) ? ((bk.deposit || {}).mode ?? cb.deposit.mode) : 'off',
+      amount: Math.min(1000, money((bk.deposit || {}).amount ?? (cb.deposit || {}).amount, 0)),
+    },
   };
   const faqSource = Array.isArray(body.faq) ? body.faq : current.faq;
   const faq = faqSource

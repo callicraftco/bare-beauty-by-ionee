@@ -336,6 +336,7 @@ export function openAppointment(id) {
       <ul class="line-items">
         ${a.services.map((s) => `<li><span>${esc(s.name)}</span><span>${money(s.price)}</span></li>`).join('')}
         <li class="total"><span>Total, about ${esc(formatDuration(a.duration))}</span><span>${money(a.total)}</span></li>
+        ${depositLine(a)}
       </ul>
     </section>
     <section class="sheet-section">
@@ -489,6 +490,15 @@ function servicePicker(selected) {
     );
   }
   return `<div class="svc-picker" role="group" aria-label="Services">${blocks.join('')}</div>`;
+}
+
+// A paid deposit, with a link to the payment in Stripe (to look it up or refund it).
+function depositLine(a) {
+  const d = a.deposit;
+  if (!d || d.status !== 'paid') return '';
+  const link = d.paymentIntent ? `https://dashboard.stripe.com/${d.livemode ? '' : 'test/'}payments/${encodeURIComponent(d.paymentIntent)}` : 'https://dashboard.stripe.com/payments';
+  return `<li><span>Deposit paid${d.paidAt ? `, ${esc(shortDate(d.paidAt.slice(0, 10)))}` : ''}. <a href="${esc(link)}" target="_blank" rel="noopener">Open in Stripe</a> to see it or refund it.</span><span>${money(d.amount)}</span></li>
+        <li><span>Left to pay at the visit</span><span>${money(Math.max(0, (Number(a.total) || 0) - (Number(d.amount) || 0)))}</span></li>`;
 }
 
 function readPicked(sheet) {

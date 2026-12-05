@@ -81,6 +81,7 @@ function detailsTable(appt, { showAddress, settings }) {
     ['Time', `About ${formatDuration(appt.duration)}`],
     ['Total', formatMoney(appt.total)],
   ];
+  if (appt.deposit && appt.deposit.status === 'paid') rows.push(['Deposit paid', formatMoney(appt.deposit.amount)]);
   if (showAddress && settings.business.address) rows.push(['Where', settings.business.address]);
   return `<table role="presentation" cellpadding="0" cellspacing="0" width="100%" style="margin:6px 0 18px;border-top:1px solid ${C.line};">
 ${rows
@@ -106,6 +107,7 @@ function plainDetails(appt, showAddress, settings) {
     `When: ${formatDateLong(appt.date)} at ${formatTime(appt.start)}`,
     `Services: ${appt.services.map((s) => s.name).join(', ')}`,
     `Total: ${formatMoney(appt.total)}`,
+    appt.deposit && appt.deposit.status === 'paid' ? `Deposit paid: ${formatMoney(appt.deposit.amount)}` : '',
     showAddress && settings.business.address ? `Where: ${settings.business.address}` : '',
   ]);
 }

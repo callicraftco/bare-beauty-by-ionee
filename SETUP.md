@@ -96,6 +96,27 @@ What visitors get: the photos are resized and served from your own domain by Net
 
 If it stops working: the most common cause is a changed Instagram password or switching the account back to personal. Generate a new token (steps 7 and 8) and connect again.
 
+## 4b. Deposits with Stripe (optional, about 20 minutes)
+
+Clients pay the deposit by card on Stripe's own page when they book online. Card details never touch this site. Money goes to Ionee's Stripe account and pays out to her bank. Until the keys below are added, the site never asks for a deposit.
+
+1. Ionee creates a Stripe account at stripe.com with her business and bank details. It's free; Stripe takes a fee per payment (check stripe.com/pricing for the current US card rate).
+2. Test first. In Stripe, switch on Test mode, then Developers, API keys. Copy the Secret key (`sk_test_...`). In Netlify: Project configuration, Environment variables, add `STRIPE_SECRET_KEY`.
+3. In Stripe: Developers, Webhooks, Add endpoint. URL: `https://ibarebeauty.com/api/stripe/webhook`. Events: `checkout.session.completed`, `checkout.session.async_payment_succeeded`, `checkout.session.expired`. Copy the Signing secret (`whsec_...`) into Netlify as `STRIPE_WEBHOOK_SECRET`.
+4. Netlify: Deploys, Trigger deploy. New environment variables only apply after a deploy.
+5. In the panel: Settings, Hours and booking, Deposits. It should say Stripe is connected in test mode. Pick a rule: one deposit for every booking, or a deposit on each service (set in the Menu).
+6. Book a test visit and pay with card `4242 4242 4242 4242`, any future expiry, any CVC. The booking shows up in the panel with "Deposit paid" and an Open in Stripe link.
+7. Go live: switch Stripe out of Test mode and repeat steps 2 to 4 with the live Secret key (`sk_live_...`) and a live webhook endpoint.
+
+If you tick "Contains secret values" on these variables and the panel still says Stripe isn't connected after a deploy, add them again without the tick. Some Free plan sites have had secret values not reach their functions.
+
+How it behaves:
+- The time is held for the client while they pay. If they don't pay within about 30 minutes, the time opens up again and nothing is booked.
+- Booking emails go out once the deposit is paid. Bookings waiting for a deposit stay out of the panel.
+- A deposit is never more than the visit's total. Under 50 cents, none is asked for.
+- Refunds are Ionee's call: open the appointment in the panel, then Open in Stripe, then Refund. Say what the refund rule is in the payment note (Settings, Hours and booking).
+- Without the webhook it still works: a payment is recorded when the client lands back on the site. The webhook covers clients who close the tab right after paying.
+
 ## 5. Before you share the link
 
 Go through these with Ionee. The site shows placeholders until they're done, and the panel's Today screen has the same checklist.
@@ -204,7 +225,7 @@ If `netlify dev` fails while setting up Edge Functions, add `--internal-disable-
 
 ## What it does not do yet
 
-- Online payments or deposits. The payment note covers it for now. Square or Stripe payment links are the simple next step.
+- Taking the full payment online. Only deposits go through Stripe; the rest is paid at the visit.
 - Automatic text messages. Texts open Ionee's Messages app with the words filled in, and she taps send. Automatic SMS needs a paid service like Twilio and its own consent rules.
 - Playing reels on the site. Reels show their cover image and open on Instagram.
 - Multiple staff calendars. It's built for one person.

@@ -29,13 +29,20 @@ export function heldWindow(a, settings) {
   return [s - g.prep, s + Number(a.duration || 0) + g.cleanup];
 }
 
+// Does this appointment take up its time? Booked ones do. One waiting for its deposit holds the
+// time only until its payment page expires.
+export function holdsTime(a, now = Date.now()) {
+  if (ACTIVE_STATUSES.includes(a.status)) return true;
+  return a.status === 'unpaid' && Boolean(a.deposit) && Date.parse(a.deposit.holdUntil) > now;
+}
+
 // Busy intervals for a date, in minutes from midnight.
 // Appointments hold their prep and cleanup time too; time off does not need any.
 export function busyIntervals(date, appointments, blocks, settings, ignoreId) {
   const appts = [];
   const off = [];
   for (const a of appointments) {
-    if (a.date !== date || a.id === ignoreId || !ACTIVE_STATUSES.includes(a.status)) continue;
+    if (a.date !== date || a.id === ignoreId || !holdsTime(a)) continue;
     appts.push(heldWindow(a, settings));
   }
   for (const b of blocks) {
@@ -102,7 +109,7 @@ export function conflictsFor(date, start, duration, ctx) {
   const e0 = s0 + duration;
   const clashes = [];
   for (const a of ctx.appointments) {
-    if (a.date !== date || a.id === ctx.ignoreId || !ACTIVE_STATUSES.includes(a.status)) continue;
+    if (a.date !== date || a.id === ctx.ignoreId || !holdsTime(a)) continue;
     const [s, e] = heldWindow(a, ctx.settings);
     if (s0 - gap.prep < e && s < e0 + gap.cleanup) clashes.push({ type: 'appointment', id: a.id, name: a.name, start: a.start });
   }

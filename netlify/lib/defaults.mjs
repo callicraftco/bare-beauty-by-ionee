@@ -189,6 +189,8 @@ export const DEFAULT_SETTINGS = {
     step: 30,
     buffer: 15, // cleanup after each visit, in minutes
     prep: 0, // prep before each visit, in minutes
+    // Deposits through Stripe: off, the same amount for every booking, or set on each service.
+    deposit: { mode: 'off', amount: 0 },
     minNoticeHours: 12,
     maxDaysAhead: 60,
     cancelNoticeHours: 24,

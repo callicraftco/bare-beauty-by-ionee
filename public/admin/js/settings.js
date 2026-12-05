@@ -126,9 +126,33 @@ function tabHours() {
         ${field('k-ahead', 'Book up to (days ahead)', k.maxDaysAhead, 'type="number" min="7" max="365" data-path="booking.maxDaysAhead" data-num')}
         ${field('k-cancel', 'Online cancel cutoff (hours)', k.cancelNoticeHours, 'type="number" min="0" max="168" data-path="booking.cancelNoticeHours" data-num', 'Clients can cancel with their link up to this many hours before. Your booking terms page updates by itself. Change the cancel answer in Policies to match.')}
       </div>
-      ${area('k-pay', 'Payment and deposit note', k.paymentNote, 'rows="2" maxlength="400" data-path="booking.paymentNote" placeholder="Payment is due at your appointment. Cash, Zelle and Cash App accepted."', 'Shown when clients book and in confirmations.')}
+      ${area('k-pay', 'Payment and deposit note', k.paymentNote, 'rows="2" maxlength="400" data-path="booking.paymentNote" placeholder="Payment is due at your appointment. Cash, Zelle and Cash App accepted."', 'Shown when clients book and in confirmations. Say here whether deposits are refunded if someone cancels.')}
     </section>
+    ${depositSection(k)}
   </div>`;
+}
+
+// Deposits are paid by card on Stripe's own page when a client books online.
+function depositSection(k) {
+  const d = k.deposit || { mode: 'off', amount: 0 };
+  const pay = S.data.payments || {};
+  const status = !pay.stripe
+    ? '<p class="hint">Stripe isn\'t connected yet, so clients aren\'t asked for a deposit. Your web person adds the Stripe keys once (see the setup guide, "Deposits").</p>'
+    : `<p class="hint">Stripe is connected${pay.mode === 'test' ? ' in test mode: no real money moves yet' : ''}.${pay.webhook ? '' : ' The webhook isn\'t set up yet, so a payment shows here once the client lands back on the site.'}</p>`;
+  const radio = (value, label) =>
+    `<label class="check-row"><input type="radio" name="deposit-mode" value="${value}" data-path="booking.deposit.mode" ${d.mode === value ? 'checked' : ''}> ${label}</label>`;
+  return `<section class="stack">
+    <h2 class="section-title">Deposits</h2>
+    ${status}
+    <fieldset class="field">
+      <legend>When someone books online</legend>
+      ${radio('off', 'No deposit')}
+      ${radio('fixed', 'The same deposit for every booking')}
+      ${radio('service', 'A deposit set on each service, in the Menu')}
+    </fieldset>
+    <div class="field" style="max-width:260px"><label for="k-deposit">Deposit for every booking ($)</label><input id="k-deposit" type="number" min="0" max="1000" step="1" inputmode="decimal" value="${esc(String(d.amount || 0))}" data-path="booking.deposit.amount" data-num><p class="hint">Used with "the same deposit for every booking".</p></div>
+    <p class="hint">The client pays on Stripe's page before the time is theirs. Unpaid times free up again after about 30 minutes. A deposit is never more than the visit's total. Refunds are up to you: open the appointment and use the Stripe link.</p>
+  </section>`;
 }
 
 function tabWebsite() {

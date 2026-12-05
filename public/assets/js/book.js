@@ -51,11 +51,23 @@ function selectedServices() {
 
 function totals() {
   const list = selectedServices();
+  const price = list.reduce((s, x) => s + (Number(x.price) || 0), 0);
   return {
     count: list.length,
     minutes: list.reduce((s, x) => s + (Number(x.duration) || 0), 0),
-    price: list.reduce((s, x) => s + (Number(x.price) || 0), 0),
+    price,
+    deposit: depositFor(list, price),
   };
+}
+
+// The deposit due now, by the same rule as the server: never more than the total, nothing under 50 cents.
+function depositFor(list, total) {
+  const rule = (state.site && state.site.booking.deposit) || { mode: 'off' };
+  let amount = 0;
+  if (rule.mode === 'fixed') amount = Number(rule.amount) || 0;
+  if (rule.mode === 'service') amount = list.reduce((s, x) => s + (Number(x.deposit) || 0), 0);
+  if (total > 0) amount = Math.min(amount, total);
+  return list.length && amount >= 0.5 ? Math.round(amount * 100) / 100 : 0;
 }
 
 // ---------- notices
@@ -227,6 +239,18 @@ function updateSummary() {
   $('[data-summary-when]').textContent = whenText();
   $('[data-summary-duration]').textContent = t.minutes ? `About ${formatDuration(t.minutes)}` : '0 min';
   countTo($('[data-summary-total]'), t.price);
+  const dep = $('[data-summary-deposit]');
+  if (dep) {
+    dep.hidden = !t.deposit;
+    $('dd', dep).textContent = money(t.deposit);
+  }
+  const depNote = $('[data-deposit-note]');
+  if (depNote) {
+    depNote.hidden = !t.deposit;
+    depNote.textContent = t.deposit
+      ? `A ${money(t.deposit)} deposit holds your time. You pay it by card on the next page, and it comes off your total.`
+      : '';
+  }
 
   let compact = 'Pick at least one service';
   if (t.count) {
@@ -245,9 +269,9 @@ function updateSummary() {
     next.textContent = 'Continue';
     next.disabled = !(state.date && state.time);
   } else if (state.step === 3) {
-    next.textContent = state.site.booking.mode === 'instant' ? 'Book appointment' : 'Request appointment';
+    next.textContent = t.deposit ? `Pay ${money(t.deposit)} deposit` : state.site.booking.mode === 'instant' ? 'Book appointment' : 'Request appointment';
     next.disabled = state.submitting;
-    if (state.submitting) next.textContent = 'Sending...';
+    if (state.submitting) next.textContent = t.deposit ? 'Opening payment...' : 'Sending...';
   }
   $('[data-summary]').classList.toggle('is-done', state.step === 4);
 }
@@ -375,6 +399,11 @@ async function submit() {
       }),
     });
     if (!result.appointment) throw new Error('Something went wrong. Please try again.');
+    if (result.checkoutUrl) {
+      // Off to Stripe's payment page. The time is held while they pay.
+      location.href = result.checkoutUrl;
+      return;
+    }
     showDone(result, d);
   } catch (err) {
     if (err.code === 'slot') {
