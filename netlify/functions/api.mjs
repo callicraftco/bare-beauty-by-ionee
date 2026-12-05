@@ -51,7 +51,7 @@ import {
   store,
   writeDoc,
 } from '../lib/store.mjs';
-import { bookingWindow, conflictsFor, slotsForDate, slotsForRange } from '../lib/availability.mjs';
+import { bookingWindow, conflictsFor, heldWindow, slotsForDate, slotsForRange, visitGap } from '../lib/availability.mjs';
 import {
   checkManageToken,
   checkPassword,
@@ -251,7 +251,11 @@ function pickServices(ids, services, { onlineOnly }) {
     if (!s || (onlineOnly && (s.online === false || s.visible === false))) {
       fail(400, 'One of the services you picked is no longer available. Please refresh and try again.', 'service');
     }
-    chosen.push({ id: s.id, name: s.name, price: Number(s.price) || 0, duration: Number(s.duration) || 0 });
+    const item = { id: s.id, name: s.name, price: Number(s.price) || 0, duration: Number(s.duration) || 0 };
+    // Only a service's own prep or cleanup time is copied; the rest follow the defaults in Settings.
+    if (s.prep !== null && s.prep !== undefined) item.prep = Number(s.prep) || 0;
+    if (s.cleanup !== null && s.cleanup !== undefined) item.cleanup = Number(s.cleanup) || 0;
+    chosen.push(item);
   }
   return chosen;
 }
@@ -270,7 +274,7 @@ async function getAvailability({ url }) {
   const days = int(url.searchParams.get('days'), 1, 370, 42);
   const months = monthsBetween(monthKey(from), monthKey(addDays(from, days)));
   const appointments = await readMonths(months);
-  const slots = slotsForRange(from, days, duration, { settings, appointments, blocks: blocksDoc.items, window });
+  const slots = slotsForRange(from, days, duration, { settings, appointments, blocks: blocksDoc.items, window, gap: visitGap(chosen, settings) });
   return json({ duration, days: slots, today: window.now.date, lastDate: window.lastDate, timezone: window.tz });
 }
 
@@ -359,23 +363,23 @@ async function upsertClient(contact, { marketing, id } = {}) {
   return result;
 }
 
-// Two appointments on the same day overlap (cleanup buffer included).
-function overlaps(a, b, buffer) {
+// Two appointments on the same day overlap (prep and cleanup included).
+function overlaps(a, b, settings) {
   if (a.date !== b.date) return false;
-  const as = toMin(a.start);
-  const bs = toMin(b.start);
-  return as < bs + Number(b.duration || 0) + buffer && bs < as + Number(a.duration || 0) + buffer;
+  const [as, ae] = heldWindow(a, settings);
+  const [bs, be] = heldWindow(b, settings);
+  return as < be && bs < ae;
 }
 
 // Insurance against a race: if another booking for an overlapping time was
 // saved earlier than ours, ours steps aside.
-function earlierRival(items, appt, buffer) {
+function earlierRival(items, appt, settings) {
   return items.find(
     (x) =>
       x.id !== appt.id &&
       ACTIVE_STATUSES.includes(x.status) &&
       x.source === 'online' &&
-      overlaps(x, appt, buffer) &&
+      overlaps(x, appt, settings) &&
       (x.createdAt < appt.createdAt || (x.createdAt === appt.createdAt && x.id < appt.id)),
   );
 }
@@ -427,11 +431,13 @@ async function postBook(ctx) {
   const window = bookingWindow(settings);
 
   // Cheap check before touching anything.
+  const gap = visitGap(chosen, settings);
   const before = slotsForDate(body.date, duration, {
     settings,
     appointments: await readMonth(monthKey(body.date)),
     blocks: blocksDoc.items,
     window,
+    gap,
   });
   if (!before.includes(body.start)) fail(409, 'That time was just taken. Please pick another time.', 'slot');
 
@@ -476,14 +482,13 @@ async function postBook(ctx) {
     ym,
     (items) => {
       if (items.some((x) => x.id === appt.id)) return;
-      const open = slotsForDate(body.date, duration, { settings, appointments: items, blocks: blocksDoc.items, window });
+      const open = slotsForDate(body.date, duration, { settings, appointments: items, blocks: blocksDoc.items, window, gap });
       if (!open.includes(body.start)) throw new HttpError(409, 'That time was just taken. Please pick another time.', 'slot');
       items.push(appt);
     },
     hasId(appt.id),
   );
-  const buffer = Math.max(0, Number(settings.booking.buffer) || 0);
-  if (earlierRival(saved.items || [], appt, buffer)) {
+  if (earlierRival(saved.items || [], appt, settings)) {
     await mutateMonth(
       ym,
       (items) => {
@@ -779,7 +784,7 @@ async function createAppointment(ctx) {
     (items) => {
       if (items.some((x) => x.id === appt.id)) return;
       if (!body.force && ACTIVE_STATUSES.includes(status)) {
-        const clashes = conflictsFor(body.date, body.start, duration, { settings, appointments: items, blocks: blocksDoc.items });
+        const clashes = conflictsFor(body.date, body.start, duration, { settings, appointments: items, blocks: blocksDoc.items, gap: visitGap(chosen, settings) });
         if (clashes.length) throw Object.assign(new HttpError(409, describeClashes(clashes), 'conflict'), { clashes });
       }
       items.push(appt);
@@ -865,12 +870,12 @@ async function updateAppointment(ctx) {
     return next;
   };
 
-  const timeChanged = (a, n) => a.date !== n.date || a.start !== n.start || a.duration !== n.duration;
+  const timeChanged = (a, n) => a.date !== n.date || a.start !== n.start || a.duration !== n.duration || a.services !== n.services;
   const checkClashes = async (items, a, n) => {
     if (body.force || !ACTIVE_STATUSES.includes(n.status)) return;
     if (!timeChanged(a, n) && !(body.action === 'reopen')) return;
     const blocksDoc = await getBlocks();
-    const clashes = conflictsFor(n.date, n.start, n.duration, { settings, appointments: items, blocks: blocksDoc.items, ignoreId: n.id });
+    const clashes = conflictsFor(n.date, n.start, n.duration, { settings, appointments: items, blocks: blocksDoc.items, ignoreId: n.id, gap: visitGap(n.services, settings) });
     if (clashes.length) throw Object.assign(new HttpError(409, describeClashes(clashes), 'conflict'), { clashes });
   };
 
@@ -1087,6 +1092,9 @@ function cleanServices(body) {
           badge: str(s.badge, 40),
           description: text(s.description, 600),
           rebookDays: int(s.rebookDays, 0, 365, 0),
+          // Empty means "use the default in Settings".
+          prep: s.prep === '' || s.prep === null || s.prep === undefined ? null : int(s.prep, 0, 120, 0),
+          cleanup: s.cleanup === '' || s.cleanup === null || s.cleanup === undefined ? null : int(s.cleanup, 0, 120, 0),
           online: bool(s.online, true),
           visible: bool(s.visible, true),
         };
@@ -1153,6 +1161,7 @@ function cleanSettings(body, current) {
     mode: (bk.mode ?? cb.mode) === 'instant' ? 'instant' : 'request',
     step: [10, 15, 20, 30, 45, 60].includes(Number(bk.step ?? cb.step)) ? Number(bk.step ?? cb.step) : 30,
     buffer: int(bk.buffer ?? cb.buffer, 0, 120, 15),
+    prep: int(bk.prep ?? cb.prep, 0, 120, 0),
     minNoticeHours: int(bk.minNoticeHours ?? cb.minNoticeHours, 0, 336, 12),
     maxDaysAhead: int(bk.maxDaysAhead ?? cb.maxDaysAhead, 7, 365, 60),
     cancelNoticeHours: int(bk.cancelNoticeHours ?? cb.cancelNoticeHours, 0, 168, 24),

@@ -595,7 +595,8 @@ function renderSlots(sheet, appt) {
     box.innerHTML = '<p class="hint">Pick a day.</p>';
     return;
   }
-  const slots = openSlots(date, dur, appt ? appt.id : undefined);
+  const picked = readPicked(sheet).map((id) => allServices().find((s) => s.id === id)).filter(Boolean);
+  const slots = openSlots(date, dur, appt ? appt.id : undefined, picked.length ? picked : appt ? appt.services : undefined);
   const current = $('#ap-start', sheet).value;
   const blocks = blocksOn(date);
   const h = S.data.settings.hours[WEEKDAY_KEYS[weekdayIndex(date)]];

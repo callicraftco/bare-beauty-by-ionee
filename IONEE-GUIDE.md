@@ -46,6 +46,7 @@ Change prices, times and descriptions. Your website updates within a few minutes
 
 - **Length for booking** is how long the appointment blocks on your calendar. Keep it accurate so you never get double-booked.
 - **Remind to rebook after (days)** decides when a client shows up in Due to come back.
+- **Prep before** and **Cleanup after** are the minutes you need before and after this service, kept free on your calendar. Leave them empty to use your defaults from Settings. Clients never see them.
 - **Clients can book it online**: turn off for services people should text you about.
 - **Show on the website**: turn off to hide a service without deleting it.
 
@@ -54,7 +55,7 @@ Change prices, times and descriptions. Your website updates within a few minutes
 Anything you save here shows on your website within a few minutes.
 
 - **Business**: your business name, phone, email and time zone. The area you work in (shown on the site), your address (only sent once a booking is confirmed), and the note under "Where".
-- **Hours and booking**: your weekly hours, and the note under them on the site. Use the note for things like a holiday closure. Below that: whether you confirm each request or bookings confirm right away, cleanup time between clients, how much notice you need, how far ahead people can book, and your payment note.
+- **Hours and booking**: your weekly hours, and the note under them on the site. Use the note for things like a holiday closure. Below that: whether you confirm each request or bookings confirm right away, your default prep time before and cleanup time after each client, how much notice you need, how far ahead people can book, and your payment note.
 - **Website**: the words on your home page. The announcement bar across the top (like "Booked through Nov 15"), your tagline, the line under it, your About text, and the closing line written in script at the bottom. Leave a line empty to hide it.
 - **Social media**: your Instagram, TikTok and Facebook. Each one you fill in shows under "Get in touch" and at the bottom of your home page. Below that, your Instagram posts: your latest posts fill "Recent work" and update by themselves every few hours. Choose how many show (3 to 12), switch them off, or tap Update now right after you post. Connecting the first time needs a one-time setup from your web person.
 - **Photos**: your portrait for the About section, and photos of your work. They show in "Recent work" whenever Instagram isn't connected or switched on.

@@ -36,6 +36,11 @@ function svcRow(s, ci, si, count) {
         ${f('badge', 'Small note', s.badge, 'maxlength="40" placeholder="Tint included"')}
         ${f('rebookDays', 'Remind to rebook after (days)', s.rebookDays || 0, 'type="number" min="0" max="365" inputmode="numeric"')}
       </div>
+      <div class="form-grid">
+        ${f('prep', 'Prep before (minutes)', s.prep ?? '', `type="number" min="0" max="120" step="5" inputmode="numeric" placeholder="Default: ${esc(String(gapDefault('prep')))}"`)}
+        ${f('cleanup', 'Cleanup after (minutes)', s.cleanup ?? '', `type="number" min="0" max="120" step="5" inputmode="numeric" placeholder="Default: ${esc(String(gapDefault('buffer')))}"`)}
+      </div>
+      <p class="hint">Leave prep or cleanup empty to use the default from Settings, Hours and booking. Clients never see these.</p>
       <div class="field"><label for="f-${ci}-${si}-description">Description</label><textarea id="f-${ci}-${si}-description" data-c="${ci}" data-s="${si}" data-f="description" rows="2" maxlength="600">${esc(s.description || '')}</textarea></div>
       <div class="row-actions">
         <label class="toggle"><input type="checkbox" data-c="${ci}" data-s="${si}" data-f="online" ${s.online !== false ? 'checked' : ''}><span class="track"></span> Clients can book it online</label>
@@ -94,7 +99,13 @@ function showSaveBar() {
   if (bar) bar.hidden = !S.menuDraft;
 }
 
-const NUMERIC = ['price', 'duration', 'rebookDays'];
+const NUMERIC = ['price', 'duration', 'rebookDays', 'prep', 'cleanup'];
+
+// The default prep or cleanup minutes from Settings, shown in empty fields.
+function gapDefault(key) {
+  const b = (S.data.settings && S.data.settings.booking) || {};
+  return Number(b[key]) || 0;
+}
 
 function input(e) {
   const t = e.target;

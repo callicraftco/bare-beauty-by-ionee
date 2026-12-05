@@ -120,7 +120,8 @@ function tabHours() {
         <div class="field"><label for="k-step">Start times every</label><select id="k-step" data-path="booking.step">${[15, 30, 45, 60]
           .map((n) => `<option value="${n}" ${Number(k.step) === n ? 'selected' : ''}>${n} minutes</option>`)
           .join('')}</select></div>
-        ${field('k-buffer', 'Cleanup time after each visit (minutes)', k.buffer, 'type="number" min="0" max="120" step="5" data-path="booking.buffer" data-num')}
+        ${field('k-prep', 'Prep time before each visit (minutes)', k.prep ?? 0, 'type="number" min="0" max="120" step="5" data-path="booking.prep" data-num', 'Setting up the room before a client.')}
+        ${field('k-buffer', 'Cleanup time after each visit (minutes)', k.buffer, 'type="number" min="0" max="120" step="5" data-path="booking.buffer" data-num', 'Cleaning up after a client.')}
         ${field('k-notice', 'Shortest notice (hours)', k.minNoticeHours, 'type="number" min="0" max="336" data-path="booking.minNoticeHours" data-num', 'How soon before a time it can still be booked online.')}
         ${field('k-ahead', 'Book up to (days ahead)', k.maxDaysAhead, 'type="number" min="7" max="365" data-path="booking.maxDaysAhead" data-num')}
         ${field('k-cancel', 'Online cancel cutoff (hours)', k.cancelNoticeHours, 'type="number" min="0" max="168" data-path="booking.cancelNoticeHours" data-num', 'Clients can cancel with their link up to this many hours before. Your booking terms page updates by itself. Change the cancel answer in Policies to match.')}

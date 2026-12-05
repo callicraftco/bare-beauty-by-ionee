@@ -264,17 +264,35 @@ export function rebookDue() {
 
 // ---------- open times (same rules as the server, but no notice window)
 
-export function openSlots(date, duration, ignoreId) {
+// Prep before and cleanup after a visit, as the server works them out: a service's own time,
+// or the default from Settings; with several services, the longest of each.
+const gapMinutes = (v, fallback) => (v === null || v === undefined || v === '' || !Number.isFinite(Number(v)) ? fallback : Math.max(0, Number(v)));
+
+export function visitGap(services) {
+  const b = S.data.settings.booking;
+  const d = { prep: gapMinutes(b.prep, 0), cleanup: gapMinutes(b.buffer, 0) };
+  if (!Array.isArray(services) || !services.length) return d;
+  return services.reduce(
+    (g, s) => ({ prep: Math.max(g.prep, gapMinutes(s && s.prep, d.prep)), cleanup: Math.max(g.cleanup, gapMinutes(s && s.cleanup, d.cleanup)) }),
+    { prep: 0, cleanup: 0 },
+  );
+}
+
+// services: what the new visit is for (menu items or saved appointment services), for its own prep and cleanup.
+export function openSlots(date, duration, ignoreId, services) {
   const s = S.data.settings;
   const hours = s.hours[WEEKDAY_KEYS[weekdayIndex(date)]];
   if (!hours || !hours.open) return [];
   const open = toMin(hours.start);
   const close = toMin(hours.end);
   const step = Number(s.booking.step) || 30;
-  const buffer = Number(s.booking.buffer) || 0;
+  const gap = visitGap(services);
   const busy = appts()
     .filter((a) => a.date === date && a.id !== ignoreId && ACTIVE.includes(a.status))
-    .map((a) => [toMin(a.start), toMin(a.start) + Number(a.duration || 0) + buffer]);
+    .map((a) => {
+      const g = visitGap(a.services);
+      return [toMin(a.start) - g.prep, toMin(a.start) + Number(a.duration || 0) + g.cleanup];
+    });
   const off = S.data.blocks
     .filter((b) => date >= b.startDate && date <= (b.endDate || b.startDate))
     .map((b) => (b.allDay ? [0, 1440] : [toMin(b.start), toMin(b.end)]));
@@ -284,7 +302,7 @@ export function openSlots(date, duration, ignoreId) {
   for (let t = open; t + duration <= close; t += step) {
     if (isToday && t < nowMin) continue;
     const end = t + duration;
-    if (busy.some(([a, b]) => t < b && a < end + buffer)) continue;
+    if (busy.some(([a, b]) => t - gap.prep < b && a < end + gap.cleanup)) continue;
     if (off.some(([a, b]) => t < b && a < end)) continue;
     out.push(fromMin(t));
   }

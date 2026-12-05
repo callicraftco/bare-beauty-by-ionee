@@ -187,7 +187,8 @@ export const DEFAULT_SETTINGS = {
   booking: {
     mode: 'request', // 'request' = Ionee confirms each booking, 'instant' = confirmed right away
     step: 30,
-    buffer: 15,
+    buffer: 15, // cleanup after each visit, in minutes
+    prep: 0, // prep before each visit, in minutes
     minNoticeHours: 12,
     maxDaysAhead: 60,
     cancelNoticeHours: 24,

@@ -13,8 +13,33 @@ const STORE_NAME = 'bare-beauty';
 
 let cached;
 export function store() {
-  if (!cached) cached = getStore({ name: STORE_NAME, consistency: 'strong' });
+  if (!cached) cached = steadyReads(getStore({ name: STORE_NAME, consistency: 'strong' }));
   return cached;
+}
+
+// A JSON read that lands while the same document is being written can come back empty or cut
+// short, which fails to parse. That's momentary, so the read is tried again before giving up.
+function steadyReads(s) {
+  const retry = (fn) => async (key, options) => {
+    for (let attempt = 0; ; attempt++) {
+      try {
+        return await fn(key, options);
+      } catch (err) {
+        if (!(err instanceof SyntaxError) || !options || options.type !== 'json' || attempt >= 4) throw err;
+        await sleep(40 * (attempt + 1) + Math.random() * 60);
+      }
+    }
+  };
+  const get = retry(s.get.bind(s));
+  const getWithMetadata = retry(s.getWithMetadata.bind(s));
+  return new Proxy(s, {
+    get(target, prop) {
+      if (prop === 'get') return get;
+      if (prop === 'getWithMetadata') return getWithMetadata;
+      const v = target[prop];
+      return typeof v === 'function' ? v.bind(target) : v;
+    },
+  });
 }
 
 const clone = (v) => JSON.parse(JSON.stringify(v));

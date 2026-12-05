@@ -2,15 +2,41 @@
 import { ACTIVE_STATUSES } from './defaults.mjs';
 import { addDays, daysBetween, fromMin, isTime, nowIn, toMin, weekday } from './time.mjs';
 
+// Prep before a visit and cleanup after it. Settings hold the defaults; a service can set its own.
+// A visit with several services takes the longest prep and the longest cleanup among them.
+const minutes = (v, fallback) => (v === null || v === undefined || v === '' || !Number.isFinite(Number(v)) ? fallback : Math.max(0, Number(v)));
+
+export function gapDefaults(settings) {
+  return { prep: minutes(settings.booking.prep, 0), cleanup: minutes(settings.booking.buffer, 0) };
+}
+
+export function visitGap(services, settings) {
+  const d = gapDefaults(settings);
+  if (!Array.isArray(services) || !services.length) return d;
+  let prep = 0;
+  let cleanup = 0;
+  for (const s of services) {
+    prep = Math.max(prep, minutes(s && s.prep, d.prep));
+    cleanup = Math.max(cleanup, minutes(s && s.cleanup, d.cleanup));
+  }
+  return { prep, cleanup };
+}
+
+// The stretch of the day an appointment holds, prep and cleanup included, in minutes from midnight.
+export function heldWindow(a, settings) {
+  const g = visitGap(a.services, settings);
+  const s = toMin(a.start);
+  return [s - g.prep, s + Number(a.duration || 0) + g.cleanup];
+}
+
 // Busy intervals for a date, in minutes from midnight.
-// Appointments carry the cleanup buffer after them; time off does not.
-export function busyIntervals(date, appointments, blocks, buffer, ignoreId) {
+// Appointments hold their prep and cleanup time too; time off does not need any.
+export function busyIntervals(date, appointments, blocks, settings, ignoreId) {
   const appts = [];
   const off = [];
   for (const a of appointments) {
     if (a.date !== date || a.id === ignoreId || !ACTIVE_STATUSES.includes(a.status)) continue;
-    const s = toMin(a.start);
-    appts.push([s, s + Number(a.duration || 0) + buffer]);
+    appts.push(heldWindow(a, settings));
   }
   for (const b of blocks) {
     if (date < b.startDate || date > (b.endDate || b.startDate)) continue;
@@ -34,6 +60,8 @@ export function bookingWindow(settings, at = new Date()) {
 }
 
 // Open start times ("HH:MM") for one date and a total duration.
+// ctx.gap is the new visit's own prep and cleanup (the defaults when left out).
+// Prep and cleanup keep clients apart; they don't move the opening hours.
 export function slotsForDate(date, duration, ctx) {
   const { settings, appointments, blocks, window, ignoreId } = ctx;
   if (date < window.earliest.date || date > window.lastDate) return [];
@@ -42,14 +70,14 @@ export function slotsForDate(date, duration, ctx) {
   const open = toMin(hours.start);
   const close = toMin(hours.end);
   const step = Math.max(5, Number(settings.booking.step) || 30);
-  const buffer = Math.max(0, Number(settings.booking.buffer) || 0);
-  const busy = busyIntervals(date, appointments, blocks, buffer, ignoreId);
+  const gap = ctx.gap || gapDefaults(settings);
+  const busy = busyIntervals(date, appointments, blocks, settings, ignoreId);
   const out = [];
   for (let t = open; t + duration <= close; t += step) {
     if (date === window.earliest.date && t < window.earliest.min) continue;
     const end = t + duration;
     const clash =
-      busy.appts.some(([s, e]) => t < e && s < end + buffer) || busy.off.some(([s, e]) => t < e && s < end);
+      busy.appts.some(([s, e]) => t - gap.prep < e && s < end + gap.cleanup) || busy.off.some(([s, e]) => t < e && s < end);
     if (!clash) out.push(fromMin(t));
   }
   return out;
@@ -69,15 +97,14 @@ export function slotsForRange(from, days, duration, ctx) {
 
 // Does [start, start+duration) clash with anything? Used for studio-side warnings.
 export function conflictsFor(date, start, duration, ctx) {
-  const buffer = Math.max(0, Number(ctx.settings.booking.buffer) || 0);
+  const gap = ctx.gap || gapDefaults(ctx.settings);
   const s0 = toMin(start);
   const e0 = s0 + duration;
   const clashes = [];
   for (const a of ctx.appointments) {
     if (a.date !== date || a.id === ctx.ignoreId || !ACTIVE_STATUSES.includes(a.status)) continue;
-    const s = toMin(a.start);
-    const e = s + Number(a.duration || 0);
-    if (s0 < e + buffer && s < e0 + buffer) clashes.push({ type: 'appointment', id: a.id, name: a.name, start: a.start });
+    const [s, e] = heldWindow(a, ctx.settings);
+    if (s0 - gap.prep < e && s < e0 + gap.cleanup) clashes.push({ type: 'appointment', id: a.id, name: a.name, start: a.start });
   }
   for (const b of ctx.blocks) {
     if (date < b.startDate || date > (b.endDate || b.startDate)) continue;
